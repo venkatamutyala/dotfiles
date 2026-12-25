@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/venkatamutyala/dotfiles/compare/v0.7.0...v0.8.0) (2026-12-25)
+
+
+### Features
+
+* move Claude Code agents, skills, hooks and rules out to the GlueOps plugin ([#31](https://github.com/venkatamutyala/dotfiles/issues/31)) ([d66097a](https://github.com/venkatamutyala/dotfiles/commit/d66097aeceaf7333545e70731d93c6059d843ede))
+
 ## [0.7.0](https://github.com/venkatamutyala/dotfiles/compare/v0.6.0...v0.7.0) (2026-11-15)
 
 
