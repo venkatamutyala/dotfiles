@@ -9,24 +9,6 @@
 - **`tests/run-in-docker.sh [<debian-tag>]`** — convenience wrapper that runs
   the above in a throwaway `debian:<tag>` container, exactly like CI. Default
   `bookworm`.
-- **`tests/hooks-test.sh`** — feeds sample tool calls to the secret-scan hook
-  (`claude/hooks/gitleaks-guard.sh`) and checks it blocks/allows correctly, with real
-  gitleaks runs against throwaway repos. Runs on the host/runner (needs docker + jq).
-- **`tests/remote-session-test.sh`** — exercises `remote-session.sh`'s own logic
-  (error messages on a failed/empty `tailcat genkey`, the `remote-cmd.txt` file's
-  permissions and stdout-only-has-a-path contract, an address containing a space
-  round-tripping safely through `meta.env`, and that `connect` cleans up its
-  `ssh-agent` on both success and failure) against a stubbed `tailcat` binary and a
-  hermetic `$HOME` — no real network or tailscale infra involved. Runs on the
-  host/runner (needs bash + openssh-client). Neither `remote-access.sh` (which runs
-  on a third-party remote box, not this repo's own test infra) nor
-  `remote-session.sh` are wired into `tests/integration-test.sh`.
-- **`tests/memory-sync-test.sh`** — exercises `claude/hooks/agent-memory-sync.sh`
-  against a local bare remote with two clones standing in for two machines, stubbed
-  `gh` and `docker`, and a hermetic `$HOME`: clone, push and pull, markdown union
-  merges, a conflict, a push held by a finding or a failed scan, a recorded failure,
-  per-repo notes, the detached push, and that it always exits 0. Runs on the
-  host/runner (needs bash + git + util-linux).
 - **shellcheck** — CI runs `koalaman/shellcheck:v0.11.0 --severity=warning` on every
   tracked `*.sh` (zsh files aren't supported by shellcheck).
 - **`.github/workflows/ci.yml`** — runs the test on every `push` and `pull_request`,
@@ -53,17 +35,11 @@ test validates the code in the current commit/branch.
   loads cleanly; `Ctrl+Right` is bound to `forward-word` (word navigation).
 - **Pins:** Oh-My-Zsh HEAD == `OMZ_REF`; the gruvbox vim plugin == its pinned commit;
   `you-should-use` == its pinned `*_SHA` (exercising the SHA-verification path).
-- **Claude Code:** `claude/MANIFEST` matches the `claude/` tree exactly; every listed
-  file lands byte-identical in `~/.claude/`; `~/.claude/settings.json` enables agent
-  teams and sets `CLAUDE_CODE_SHELL=/bin/bash`; an existing `~/.claude/CLAUDE.md` is backed up on re-run; a ref without
-  `claude/` falls back to legacy `claude-settings.json`; `statusline.sh`
-  renders; the `/ship`, `/review`, and `/design` skills are installed (`/design` keeps its approval
-  checkpoint and passes the credentials rule to its agents); every agent's name matches its file,
-  uses `model: inherit`, carries the credentials safety rule, and is routed by `/review` or `/design`; every agent those skills name exists
-  (which pass the same rule to their agents); `claude --yolo`
-  maps to `--allow-dangerously-skip-permissions` and skips `guardrails.json`, while
-  plain `claude` loads it; the memory sync hook is executable and wired in
-  `settings.json`; the claude install is version-pinned.
+- **Claude Code:** an existing `claude` binary is left alone and the install line pins a
+  version; `claude-settings.json` is merged into an existing `~/.claude/settings.json`
+  (personal keys set, keys written by a plugin kept); no agents, skills, hooks, rules or
+  guardrails are installed; `claude` runs the binary directly with no wrapper function;
+  a ref without `claude-settings.json` leaves the settings file untouched.
 - **Idempotency:** a second run leaves `~/.zshrc` byte-identical with one `plugins=(`
   line.
 - **Backups:** a `~/.dotfiles-backup-*` directory is created.

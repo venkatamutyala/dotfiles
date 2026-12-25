@@ -23,18 +23,19 @@ Run in order by `main()`; the script uses `set -euo pipefail`:
 2. `select_repo_ref` — decide which git ref of this repo to install configs from and
    set `REPO_RAW` (interactive prompt / automation escape hatches — see *Choosing a
    version* below). `DOTFILES_RESOLVE_ONLY=1` stops here after printing `REPO_RAW`.
-3. `load_claude_manifest` — read `claude/MANIFEST` from `$REPO_RAW` (older tags without
-   it fall back to `claude-settings.json`). Then `backup_existing` — copy any existing
-   `~/.tmux.conf`, `~/.vimrc`, `~/.config/htop/htoprc`, `~/.zshrc`, every `~/.claude/`
-   file listed in `claude/MANIFEST`, and the two custom scripts into
-   `~/.dotfiles-backup-<timestamp>/` (copy, not move — originals stay until overwritten).
+3. `backup_existing` — copy any existing `~/.tmux.conf`, `~/.vimrc`,
+   `~/.config/htop/htoprc`, `~/.zshrc`, `~/.claude/settings.json`, and the two custom
+   scripts into `~/.dotfiles-backup-<timestamp>/` (copy, not move — originals stay until
+   overwritten).
 4. `install_omz` — install Oh-My-Zsh by **cloning it and checking out a pinned commit**
    (`OMZ_REF`) rather than piping the upstream installer to `sh`. Skipped if already
    present; creates `~/.zshrc` from the OMZ template if none exists.
 5. `fetch_configs` — `curl -fsSL` each config from `$REPO_RAW` into place, plus
    vim-plug's `plug.vim` (pinned via `VIM_PLUG_REF`). Configs are **copied**, not
    symlinked.
-   `install_claude_config` then fetches each `claude/MANIFEST` file into `~/.claude/`.
+   `install_claude_code` then installs Claude Code at the pinned `CLAUDE_VERSION` if
+   it isn't already present, and `install_claude_settings` merges `claude-settings.json`
+   into `~/.claude/settings.json`.
 6. `configure_zshrc_plugins` — idempotently set the `plugins=(…)` line in `~/.zshrc`
    with `awk` (handles single- and multi-line `plugins=(`; replaces only the first
    occurrence; safe to re-run). Replaces the old fragile `sed` approach.
@@ -75,81 +76,26 @@ tmux **≥ 3.2** gives the cleanest behavior (bookworm = 3.3a, trixie = 3.5a).
 
 ## Claude Code
 
-- The `claude/` directory mirrors `~/.claude/`. `install_claude_config` fetches every
-  path listed in `claude/MANIFEST` from `${REPO_RAW}/claude/<path>` to
-  `~/.claude/<path>` (`*.sh` made executable). It only adds/overwrites listed files
-  (backed up first) — it never deletes, and never touches machine state
-  (`.credentials.json`, `history.jsonl`, `projects/`, `sessions/`, `~/.claude.json`).
-- Contents today: `settings.json` (enables `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`; sets
-  `CLAUDE_CODE_SHELL=/bin/bash` so Claude's Bash tool doesn't inherit the zsh login
-  shell, whose `=word` expansion and nomatch globbing break bash-style commands) and a
-  global `CLAUDE.md` (Docker-only workflow, `/workspaces/glueops` bind mounts, bash,
-  simple code with minimal comments, concise PRs, verified-only code reviews,
-  branch + PR only, gitleaks scan before commit/push, no customer data or PII,
-  AGENTS.md + CLAUDE.md for repos missing agent docs,
-  Conventional Commits).
-- `guardrails.json` holds deny/ask permission rules (secret files, `kubectl` secrets,
-  `gh auth token`; configmaps and `kubectl config view` ask first). Deny rules apply in
-  every mode, so it is *not* merged into `settings.json`: the `claude` wrapper passes
-  `--settings ~/.claude/guardrails.json` only when `--yolo` isn't given. Sessions not
-  started via the wrapper (VS Code, `command claude`) don't get them.
-- `statusline.sh` (wired via `statusLine` in `settings.json`) shows
-  `model | dir (branch) | ctx N%`; needs `jq`.
-- `skills/ship/` is the `/ship` skill: verify, secret-scan, Conventional Commit, push,
-  open/update a PR Manual-only (`disable-model-invocation`), since it has side effects.
-- `agents/` holds the review/build team: core reviewers, a `verifier`, and domain
-  experts (yaml, kubernetes, helm, argocd, etcd, ansible, golang, docker, shell,
-  github-actions, opentofu, python, sre), plus a generic `domain-expert` that `/review` names
-  a technology for when there's no dedicated expert; it pulls in as many experts as needed for
-  directly related technologies, which can do the same (bounded by Claude Code's
-  three-level subagent depth limit). All are `model: inherit` and
-  have the edit tools disallowed (`disallowedTools`); beyond that they're read-only by instruction. `skills/review/` routes a
-  change to the matching experts, then verifies findings.
-- The design team: `product-owner`, `ux-researcher`, `ux-expert`, `ux-engineer`, plus
-  `devtools-expert`, `infra-tools-expert`, and `dx-expert`, `sre-expert`, `security-architect` (threat modeling at design time; `sre-expert` also
-  reviews production-facing changes), plus a generic `design-expert`
-  that `/design` names a role for (accessibility, technical writer, …) and that can pull
-  in related experts like `domain-expert` (same `inherit`, edit tools disallowed).
-  `skills/design/` consults them (and matching technology experts) in parallel,
-  presents one design, and waits for approval before implementing.
-  `CLAUDE.md` tells Claude to `/design` before feature builds and `/review` before
-  shipping.
-- `guardrails.json` also registers the `hooks/gitleaks-guard.sh` `PreToolUse` hook (so it
-  follows the same "only outside `--yolo`" switch; `onFailure: block`). Before
-  `git commit` it scans staged changes (plus unstaged and untracked files when the
-  command also runs `git add` or `commit -a`); before `git push`, local commits on any
-  branch that aren't on a remote. It follows `cd`/`pushd`/subshells and git's
-  `-C`/`--git-dir`/`--work-tree` to the target repo, runs gitleaks in Docker
-  (digest-pinned, `--network none`, `stdin` mode, redacted), and names the file in its
-  block message. It blocks on findings, if the scan can't run, or if it can't tell which
-  repo the command targets. Needs `jq`.
-- `hooks/agent-memory-sync.sh` keeps `~/.agent-memory` (a clone of the private
-  `venkatamutyala/agent-memory` repo) in step with its remote. `settings.json` points
-  `autoMemoryDirectory` at its `memory/` folder and allows edits under `memory/` and
-  `projects/`. `SessionStart` runs `start`: clone via `gh` if missing, sync, then print
-  `projects/<owner>/<repo>.md` for the current repo (first 6,000 bytes; Claude Code
-  caps hook output at 10,000 characters). `Stop` runs `push`: the same sync, detached.
-  A sync runs under `flock`: commit, `pull --rebase`, then a gitleaks scan (same pinned
-  image as `gitleaks-guard.sh`) and a push if anything is unpushed. It always exits 0;
-  a failure is written to `.git/agent-sync-failed` and printed as a
-  `[agent-memory] WARNING` by the next `start`. The memory repo sets `*.md merge=union`
-  so lines added on two machines both survive.
-- **Adding a skill/agent/command/hook:** drop the file(s) under `claude/` (e.g.
-  `claude/skills/<name>/SKILL.md`) and list each file in `claude/MANIFEST`; no
-  installer change needed. The test fails if the manifest and tree disagree.
-- **Old tags** have no `claude/MANIFEST`, only a top-level `claude-settings.json`; the
-  installer detects that and installs just the legacy settings file.
-- The `claude` zsh function (in `venkatamutyala-functions.zsh`) auto-installs Claude
-  Code on first use (`curl -fsSL https://claude.ai/install.sh | bash`, which drops the
-  binary in `~/.local/bin`) and translates `claude --yolo` →
-  `claude --allow-dangerously-skip-permissions` (which *enables* the skip-permissions
-  option for the session rather than auto-bypassing everything). It uses `whence -p` /
-  `command claude` so it targets the real binary, not the function.
-- Also in `venkatamutyala-functions.zsh`, run at shell startup (not inside the `claude`
-  function): if `CLAUDE_CODE_OAUTH_TOKEN` is set (non-interactive auth, e.g.
-  CI/automation) and `jq` is available, mark onboarding complete in `~/.claude.json`
-  (merge the key in if the file exists, create it if not) so there's no first-run
-  onboarding prompt with no human to click through it.
+- **Agents, skills, hooks, rules, guardrails and memory sync are not in this repo.** They
+  come from the GlueOps `glueops-internal` plugin, installed after this installer with
+  the bootstrap one-liner from that plugin's README. It needs `claude`, `gh` (signed in),
+  `git` and `jq`.
+- `install_claude_code` installs Claude Code with
+  `curl -fsSL https://claude.ai/install.sh | bash -s -- "$CLAUDE_VERSION"` when no
+  `claude` is found on `PATH` or in `~/.local/bin`. A failed install is a warning, not
+  an error.
+- `install_claude_settings` handles `claude-settings.json`, which holds personal settings
+  only: `model`, `theme`, `modelSettings` (the auto-compact window) and
+  `skipDangerousModePermissionPrompt`. If `~/.claude/settings.json` doesn't exist it is
+  created from that file; otherwise the two are deep-merged with `jq` (this repo's keys
+  win, every other key is kept). It merges because the plugin's setup writes its own
+  keys there (status line, `env`, memory settings). Without `jq`, or if the existing
+  file isn't valid JSON, it is left untouched with a warning. A ref with no
+  `claude-settings.json` skips the step.
+- `venkatamutyala-functions.zsh` puts `~/.local/bin` on `PATH`, and, when
+  `CLAUDE_CODE_OAUTH_TOKEN` is set (non-interactive auth) and `jq` is available, marks
+  onboarding complete in `~/.claude.json` so there's no first-run prompt with nobody to
+  click through it. It does not define a `claude` function.
 
 ## Choosing a version (install-from-tag)
 
@@ -184,11 +130,11 @@ available as of **2026-05-07** (reproducible, supply-chain-safe installs):
 - **zsh plugins**: cloned by tag (`*_REF`), then the resolved commit is **verified
   against a pinned SHA** (`*_SHA`) — a moved/tampered upstream tag aborts the install.
 - **vim plugins**: pinned per-plugin commit SHAs via vim-plug `{ 'commit': '…' }` in vimrc.
-- **Claude Code**: the `claude` wrapper installs a pinned version (`CLAUDE_VERSION`,
-  default `2.1.310`, pinned 2026-10-24); override with `CLAUDE_VERSION=latest`.
+- **Claude Code**: the installer installs a pinned version (`CLAUDE_VERSION` in
+  index.html, default `2.1.310`, pinned 2026-10-24); override with `CLAUDE_VERSION=latest`.
 
-To bump: edit the `*_REF` vars in index.html, the `{ 'commit': … }` values in vimrc, and
-`CLAUDE_VERSION` in venkatamutyala-functions.zsh. The integration test asserts the OMZ
+To bump: edit the `*_REF` vars and `CLAUDE_VERSION` in index.html, and the
+`{ 'commit': … }` values in vimrc. The integration test asserts the OMZ
 and gruvbox pins took effect. Note: OMZ is checked out at a detached commit, so
 `omz update` won't track master until you `git -C ~/.oh-my-zsh checkout master`.
 
