@@ -41,14 +41,14 @@ exec zsh
 - **Zsh plugins:** `zsh-autosuggestions`, `zsh-syntax-highlighting`,
   `you-should-use` (+ Oh-My-Zsh `git` / `kubectl`).
 - **Config files:** `~/.tmux.conf`, `~/.vimrc`, `~/.config/htop/htoprc`,
-  Claude Code config (`~/.claude/settings.json`, `~/.claude/CLAUDE.md`, …), and custom scripts in `~/.oh-my-zsh/custom/`
+  personal Claude Code settings (merged into `~/.claude/settings.json`), and custom scripts in `~/.oh-my-zsh/custom/`
   (`vm-manage.sh`, `venkatamutyala-functions.zsh`).
 - Runs `vim +PlugInstall` so the vim-plug plugins install.
 
 All third-party code (Oh-My-Zsh, vim-plug, the vim/zsh plugins, Claude Code) is
 **pinned** to versions current as of 2026-05-07 for reproducible installs — bump the
 `*_REF` vars in `index.html`, the `{ 'commit': … }` values in `vimrc`, and
-`CLAUDE_VERSION` in `venkatamutyala-functions.zsh`.
+`CLAUDE_VERSION` in `index.html`.
 
 ## Install these yourself (not installed by the script)
 
@@ -66,7 +66,7 @@ separately).
 
 - Re-runnable / idempotent.
 - Existing `~/.tmux.conf`, `~/.vimrc`, `~/.config/htop/htoprc`, `~/.zshrc`,
-  the `~/.claude/` files this repo manages, and custom scripts are copied into
+  `~/.claude/settings.json`, and custom scripts are copied into
   `~/.dotfiles-backup-<timestamp>/` before being overwritten.
 - The script does **not** change your login shell. To make zsh your default:
   `chsh -s "$(which zsh)"`.
@@ -100,28 +100,14 @@ your local OS keyboard settings.
 
 ## Claude Code
 
-- **Config tree:** everything in `claude/` (listed in `claude/MANIFEST`) is installed
-  into `~/.claude/` — `settings.json` (enables `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`
-  and runs Claude's Bash tool under `/bin/bash` instead of your zsh login shell),
-  a global `CLAUDE.md`, `guardrails.json` (deny/ask rules for secrets plus a hook that
-  secret-scans before commit/push, loaded by the `claude` wrapper only
-  when you *don't* pass `--yolo`), a status line
-  (`model | dir (branch) | ctx N%`, needs `jq`), the `/ship` skill, a `/review` agent team (core reviewers + domain experts picked
-  by what the change touches, every finding verified), and a `/design` team (product
-  owner, UX researcher/expert/engineer, developer-tools/infrastructure/DX experts, SRE, security architect)
-  that proposes a design and waits for your go-ahead before building.
-  ⚠️ The installer **replaces** an existing
-  `~/.claude/settings.json` / `~/.claude/CLAUDE.md` (backing the old one up to `~/.dotfiles-backup-<timestamp>/`
-  first), so anything you've added there — permissions, MCP servers, hooks — moves to
-  the backup. Re-merge what you need.
-- **Memory:** Claude's auto memory and per-repo notes live in a private repo
-  (`venkatamutyala/agent-memory`) cloned to `~/.agent-memory`. Hooks sync it at session
-  start and after each turn (commit, pull, gitleaks scan, push), so every machine
-  shares one memory. Needs `gh` (signed in) and Docker for the scan.
-- **`claude` wrapper** (in `venkatamutyala-functions.zsh`):
-  - If Claude Code isn't installed, the first `claude` run installs a **pinned
-    version** via `curl -fsSL https://claude.ai/install.sh | bash -s -- "${CLAUDE_VERSION:-2.1.310}"`
-    (override with `CLAUDE_VERSION=latest`).
-  - `claude --yolo` is shorthand for `claude --allow-dangerously-skip-permissions`,
-    which *enables* the skip-permissions option for the session (you can turn it on)
-    rather than bypassing every check automatically.
+- **Claude Code itself** is installed by the installer at a **pinned version**
+  (`curl -fsSL https://claude.ai/install.sh | bash -s -- "$CLAUDE_VERSION"`, default
+  `2.1.310`; override with `CLAUDE_VERSION=latest`). It is skipped when `claude` is
+  already present.
+- **Personal settings only:** `claude-settings.json` (model, theme, auto-compact window)
+  is **merged** into `~/.claude/settings.json` with `jq`; every other key in that file
+  is kept. Without `jq`, an existing settings file is left alone.
+- **Everything else** (agents, skills, hooks, rules, guardrails, memory sync) comes from
+  the GlueOps `glueops-internal` plugin, installed separately with its bootstrap
+  one-liner after this installer has run.
+

@@ -37,6 +37,7 @@ VIM_PLUG_REF="34467fc07d1bf1b3a6588e9d62711b9f7a8afda3"     # junegunn/vim-plug
 ZSH_SYNTAX_HIGHLIGHTING_REF="0.8.0";  ZSH_SYNTAX_HIGHLIGHTING_SHA="db085e4661f6aafd24e5acb5b2e17e4dd5dddf3e"
 ZSH_AUTOSUGGESTIONS_REF="v0.7.1";     ZSH_AUTOSUGGESTIONS_SHA="e52ee8ca55bcc56a17c828767a3f98f22a68d4eb"
 YOU_SHOULD_USE_REF="1.11.1";          YOU_SHOULD_USE_SHA="ff371d6a11b653e1fa8dda4e61c896c78de26bfa"
+CLAUDE_VERSION="${CLAUDE_VERSION:-2.1.310}"                 # Claude Code (pinned 2026-10-24)
 
 TS="$(date +%Y%m%d-%H%M%S)"
 BACKUP_DIR="${HOME}/.dotfiles-backup-${TS}"
@@ -131,8 +132,7 @@ backup_existing() {
            ~/.oh-my-zsh/custom/vm-manage.sh ~/.oh-my-zsh/custom/venkatamutyala-functions.zsh; do
     backup_one "$f"
   done
-  local rel
-  for rel in "${CLAUDE_FILES[@]}"; do backup_one ~/.claude/"$rel"; done
+  backup_one ~/.claude/settings.json
 }
 
 install_omz() {                    # pinned clone; non-interactive; never clobbers .zshrc or login shell
@@ -149,36 +149,33 @@ install_omz() {                    # pinned clone; non-interactive; never clobbe
 }
 
 fetch() { local u="$1" d="$2"; mkdir -p "${d:h}"; curl -fsSL "$u" -o "$d"; log "  fetched: $d"; }
-# Paths listed in claude/MANIFEST (comments/blank lines stripped), loaded once into
-# CLAUDE_FILES. Only ever ADDS/overwrites listed files under ~/.claude -- never
-# deletes, and never touches credentials/history/projects. Older tags predate
-# claude/ and ship only claude-settings.json; fall back to that so they still install.
-typeset -ga CLAUDE_FILES
-CLAUDE_LEGACY=""
-load_claude_manifest() {
-  local raw rel
-  CLAUDE_FILES=()
-  if ! raw="$(curl -fsSL "${REPO_RAW}/claude/MANIFEST" 2>/dev/null)"; then
-    warn "No claude/MANIFEST at this ref (older tag?); installing legacy claude-settings.json only."
-    CLAUDE_LEGACY=1; CLAUDE_FILES=(settings.json); return 0
+# Claude Code itself, pinned. Skipped when it is already installed.
+install_claude_code() {
+  if command -v claude >/dev/null 2>&1 || [[ -x ~/.local/bin/claude ]]; then
+    log "Claude Code already present; skipping."; return 0
   fi
-  for rel in "${(@f)raw}"; do
-    rel="${rel%%\#*}"; rel="${rel//[[:space:]]/}"
-    [[ -n "$rel" ]] || continue
-    [[ "$rel" != /* && "$rel" != *..* ]] || die "Unsafe path in claude/MANIFEST: $rel"
-    CLAUDE_FILES+=("$rel")
-  done
+  log "Installing Claude Code ${CLAUDE_VERSION}"
+  curl -fsSL https://claude.ai/install.sh | bash -s -- "$CLAUDE_VERSION" \
+    || warn "Claude Code install failed. See https://docs.claude.com/claude-code"
 }
-install_claude_config() {
-  log "Installing Claude Code config into ~/.claude"
-  if [[ -n "$CLAUDE_LEGACY" ]]; then
-    fetch "${REPO_RAW}/claude-settings.json" ~/.claude/settings.json; return 0
+
+# Personal Claude Code settings only (model, theme, ...). Everything else comes from the
+# GlueOps plugin, which writes its own keys into the same file, so merge, never replace.
+install_claude_settings() {
+  local tmp; tmp="$(mktemp)"
+  if ! curl -fsSL "${REPO_RAW}/claude-settings.json" -o "$tmp" 2>/dev/null; then
+    warn "No claude-settings.json at this ref; leaving ~/.claude/settings.json alone."
+    rm -f "$tmp"; return 0
   fi
-  local rel
-  for rel in "${CLAUDE_FILES[@]}"; do
-    fetch "${REPO_RAW}/claude/${rel}" ~/.claude/"$rel"
-    if [[ "$rel" == *.sh ]]; then chmod +x ~/.claude/"$rel"; fi
-  done
+  mkdir -p ~/.claude
+  if [[ ! -s ~/.claude/settings.json ]]; then
+    cp "$tmp" ~/.claude/settings.json; log "  created: ~/.claude/settings.json"
+  elif command -v jq >/dev/null 2>&1 && jq -s '.[0] * .[1]' ~/.claude/settings.json "$tmp" > "${tmp}.merged"; then
+    mv "${tmp}.merged" ~/.claude/settings.json; log "  merged personal settings into ~/.claude/settings.json"
+  else
+    warn "Could not merge into ~/.claude/settings.json (needs jq and valid JSON); left as is."
+  fi
+  rm -f "$tmp" "${tmp}.merged"
 }
 
 fetch_configs() {
@@ -263,11 +260,11 @@ main() {
   select_repo_ref "$@"
   # Dry run: print the resolved source and stop (no changes made).
   [[ -n "${DOTFILES_RESOLVE_ONLY:-}" ]] && { print -r -- "REPO_RAW=${REPO_RAW}"; return 0; }
-  load_claude_manifest
   backup_existing
   install_omz
   fetch_configs
-  install_claude_config
+  install_claude_code
+  install_claude_settings
   configure_zshrc_plugins
   install_zsh_plugins
   install_vim_plugins
@@ -275,5 +272,6 @@ main() {
   print -r -- ""
   print -r -- "Next: start a fresh shell ('exec zsh'); reload tmux with 'tmux source-file ~/.tmux.conf'."
   print -r -- "Install deps yourself if missing: tmux(>=3.2) gh jq kubectl nethogs vim"
+  print -r -- "Claude Code agents, skills, hooks and rules are not installed here: run the GlueOps plugin's bootstrap one-liner."
 }
 main "$@"

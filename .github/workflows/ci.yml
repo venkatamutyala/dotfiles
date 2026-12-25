@@ -30,8 +30,8 @@ jobs:
           docker run --rm -v "$PWD":/repo:ro "debian:${{ matrix.debian }}" \
             bash /repo/tests/integration-test.sh
 
-  lint-and-hooks:
-    name: shellcheck + guardrail hooks
+  lint:
+    name: shellcheck
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,12 +41,3 @@ jobs:
           git ls-files -z '*.sh' | xargs -0 docker run --rm -v "$PWD":/mnt -w /mnt \
             koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d \
             --severity=warning
-
-      - name: Guardrail hooks (gitleaks runs in Docker)
-        run: tests/hooks-test.sh
-
-      - name: remote-session.sh logic (stubbed tailcat, no real network)
-        run: tests/remote-session-test.sh
-
-      - name: agent-memory-sync.sh logic (local remote, stubbed docker)
-        run: tests/memory-sync-test.sh

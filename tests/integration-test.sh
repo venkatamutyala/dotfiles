@@ -53,13 +53,6 @@ r_ovr="$(cd "$REPO" && REPO_RAW='file:///repo' DOTFILES_REF='v1' DOTFILES_RESOLV
 [ "$r_ovr" = "REPO_RAW=file:///repo" ] \
   && pass "explicit REPO_RAW overrides DOTFILES_REF" || fail "REPO_RAW override failed: $r_ovr"
 
-# claude/MANIFEST must list exactly the files under claude/ (minus itself), or new
-# skills/agents would silently not install.
-want="$(cd "$REPO/claude" && find . -type f ! -name MANIFEST | sed 's|^\./||' | sort)"
-got="$(sed -e 's/#.*//' -e 's/[[:space:]]*$//' "$REPO/claude/MANIFEST" | grep -v '^$' | sort)"
-[ "$want" = "$got" ] && pass "claude/MANIFEST matches the claude/ tree" \
-  || fail "claude/MANIFEST out of sync with claude/:\n$(diff <(echo "$want") <(echo "$got"))"
-
 note "tmux.conf validation (the copy/paste fix)"
 tmux -L citest -f "$REPO/tmux.conf" new-session -d -s t 'sleep 5'
 clip="$(tmux -L citest show -g set-clipboard 2>/dev/null | awk '{print $2}')"
@@ -75,7 +68,13 @@ pbs="$(tmux -L citest show -g pane-border-status 2>/dev/null | awk '{print $2}')
 tmux -L citest kill-server 2>/dev/null || true
 
 note "Run the installer against the LOCAL checkout (REPO_RAW=file://$REPO)"
-REPO_RAW="file://$REPO" zsh "$REPO/index.html"
+# A stand-in claude binary, so the installer's pinned Claude Code install is skipped, and
+# settings a plugin would have written, which the installer must merge into, not replace.
+mkdir -p "$HOME/.local/bin" "$HOME/.claude"
+printf '#!/bin/sh\necho "CLAUDE_ARGS: $*"\n' > "$HOME/.local/bin/claude"
+chmod +x "$HOME/.local/bin/claude"
+printf '{"statusLine": {"type": "command", "command": "from-a-plugin.sh"}, "theme": "light", "permissions": {"allow": ["Bash(ls *)"]}}\n' > "$HOME/.claude/settings.json"
+REPO_RAW="file://$REPO" zsh "$REPO/index.html" | tee "$HOME/install.log"
 
 note "Post-install assertions"
 [ -d "$HOME/.oh-my-zsh" ] && pass "oh-my-zsh installed" || fail "oh-my-zsh missing"
@@ -110,77 +109,22 @@ zsh -ic true 2>/dev/null
 jq -e '. == {"foo": "bar"}' "$HOME/.claude.json" >/dev/null \
   && pass "without the token, ~/.claude.json is left untouched" || fail "~/.claude.json was modified without the token set"
 
-note "Claude Code integration (settings.json + claude wrapper)"
-grep -q 'CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS' "$HOME/.claude/settings.json" \
-  && pass "~/.claude/settings.json enables agent teams" || fail "settings.json missing CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"
-while IFS= read -r rel; do
-  cmp -s "$REPO/claude/$rel" "$HOME/.claude/$rel" \
-    && pass "~/.claude/$rel installed from claude/$rel" || fail "~/.claude/$rel missing or differs from repo"
-done < <(sed -e 's/#.*//' -e 's/[[:space:]]*$//' "$REPO/claude/MANIFEST" | grep -v '^$')
-grep -q '"CLAUDE_CODE_SHELL": "/bin/bash"' "$HOME/.claude/settings.json" \
-  && pass "settings.json pins Claude's Bash tool to /bin/bash" || fail "settings.json missing CLAUDE_CODE_SHELL=/bin/bash"
-sl="$(printf '{"model":{"display_name":"Opus"},"workspace":{"current_dir":"%s"},"context_window":{"used_percentage":42.7}}' "$REPO" \
-  | "$HOME/.claude/statusline.sh")"
-[ "$sl" = "Opus | ${REPO##*/} | ctx 42%" ] || [[ "$sl" == "Opus | ${REPO##*/} ("*") | ctx 42%" ]] \
-  && pass "statusline.sh renders model | dir | ctx (got: $sl)" || fail "statusline.sh output wrong: $sl"
-grep -q '^name: ship$' "$HOME/.claude/skills/ship/SKILL.md" \
-  && grep -q '^disable-model-invocation: true$' "$HOME/.claude/skills/ship/SKILL.md" \
-  && pass "/ship skill installed (manual-only)" || fail "/ship skill missing or model-invocable"
-grep -q 'Never run anything that prints credentials' "$HOME/.claude/skills/review/SKILL.md" \
-  && pass "/review passes the credentials safety rule to reviewers" || fail "/review is missing the credentials safety rule"
-grep -q '^name: design$' "$HOME/.claude/skills/design/SKILL.md" \
-  && grep -q "Don't write code until they approve" "$HOME/.claude/skills/design/SKILL.md" \
-  && pass "/design stops for the user's go-ahead before implementing" || fail "/design is missing the approval checkpoint"
-grep -q 'Never run anything that prints credentials' "$HOME/.claude/skills/design/SKILL.md" \
-  && pass "/design passes the credentials safety rule to its agents" || fail "/design is missing the credentials safety rule"
-grep -q '^name: review$' "$HOME/.claude/skills/review/SKILL.md" \
-  && pass "/review skill installed" || fail "/review skill missing"
-for f in "$HOME"/.claude/agents/*.md; do
-  n="$(basename "$f" .md)"
-  grep -q "^name: $n$" "$f" && grep -q '^model: inherit$' "$f" && grep -q '^disallowedTools: Edit, Write, NotebookEdit$' "$f" \
-    || fail "agent $n: name must match filename, model must be inherit, and editing must be disallowed"
-  grep -qF "\`$n\`" "$HOME/.claude/skills/review/SKILL.md" "$HOME/.claude/skills/design/SKILL.md" \
-    || fail "agent $n is not referenced by the /review or /design skill"
-  grep -q 'Never run commands that print credentials' "$f" \
-    || fail "agent $n is missing the credentials safety rule"
+note "Claude Code (pinned install, personal settings merged)"
+grep -q 'Claude Code already present; skipping' "$HOME/install.log" \
+  && pass "an existing claude binary is left alone" || fail "installer tried to install over an existing claude"
+grep -q 'install.sh | bash -s -- "\$CLAUDE_VERSION"' "$REPO/index.html" && grep -qE '^CLAUDE_VERSION="\$\{CLAUDE_VERSION:-[0-9]+\.[0-9]+\.[0-9]+\}"' "$REPO/index.html" \
+  && pass "the Claude Code install pins a version" || fail "claude install is not version-pinned"
+jq -e '.theme == "dark" and .model == "fable" and .skipDangerousModePermissionPrompt == true
+       and (.modelSettings | length > 0)
+       and .statusLine.command == "from-a-plugin.sh" and .permissions.allow == ["Bash(ls *)"]' "$HOME/.claude/settings.json" >/dev/null \
+  && pass "personal settings merged into settings.json; keys written by a plugin kept" || fail "settings.json: $(cat "$HOME/.claude/settings.json")"
+for gone in CLAUDE.md guardrails.json agents skills hooks statusline.sh; do
+  [ ! -e "$HOME/.claude/$gone" ] || fail "~/.claude/$gone should no longer be installed by this repo"
 done
-# And the reverse: every agent a skill names must exist.
-for n in $(grep -ohE '`([a-z]+-)+(expert|reviewer|engineer|researcher|owner|architect)`|`verifier`' \
-             "$HOME/.claude/skills/review/SKILL.md" "$HOME/.claude/skills/design/SKILL.md" | tr -d '`' | sort -u); do
-  [ -f "$HOME/.claude/agents/$n.md" ] || fail "a skill names agent $n, but ~/.claude/agents/$n.md doesn't exist"
-done
-pass "all $(ls "$HOME"/.claude/agents/*.md | wc -l) agents valid, inherit the session model, can't edit, carry the safety rule, and are routed by /review or /design"
-grep -q 'Conventional Commits' "$HOME/.claude/CLAUDE.md" \
-  && pass "global ~/.claude/CLAUDE.md installed" || fail "global ~/.claude/CLAUDE.md missing"
-# Stub the claude binary so we can test the wrapper without installing/running it.
-mkdir -p "$HOME/.local/bin"
-printf '#!/bin/sh\necho "CLAUDE_ARGS: $*"\n' > "$HOME/.local/bin/claude"
-chmod +x "$HOME/.local/bin/claude"
-yolo_out="$(zsh -ic 'claude --yolo -p hi' 2>/dev/null)"
-printf '%s' "$yolo_out" | grep -q -- '--allow-dangerously-skip-permissions' \
-  && pass "'claude --yolo' maps to --allow-dangerously-skip-permissions" || fail "--yolo not translated (got: $yolo_out)"
-printf '%s' "$yolo_out" | grep -q -- '--yolo' \
-  && fail "--yolo leaked through to the claude binary" || pass "--yolo is not passed through literally"
-printf '%s' "$yolo_out" | grep -q -- '--settings' \
-  && fail "--yolo session still loads guardrails" || pass "--yolo skips guardrails.json"
-plain_out="$(zsh -ic 'claude -p hi' 2>/dev/null)"
-printf '%s' "$plain_out" | grep -qF -- "--settings $HOME/.claude/guardrails.json -p hi" \
-  && pass "plain 'claude' loads guardrails.json" || fail "guardrails not loaded without --yolo (got: $plain_out)"
-grep -q 'Read(~/.ssh/\*\*)' "$HOME/.claude/guardrails.json" \
-  && pass "guardrails.json denies reading ~/.ssh" || fail "guardrails.json missing ~/.ssh deny"
-[ -x "$HOME/.claude/hooks/gitleaks-guard.sh" ] \
-  && jq -e '.hooks.PreToolUse[].hooks[] | select(.command | endswith("gitleaks-guard.sh")) | .onFailure == "block"' \
-       "$HOME/.claude/guardrails.json" >/dev/null \
-  && pass "secret-scan hook installed, executable, and wired (onFailure: block)" || fail "secret-scan hook missing or not wired"
-[ -x "$HOME/.claude/hooks/agent-memory-sync.sh" ] \
-  && jq -e '(.autoMemoryDirectory == "~/.agent-memory/memory")
-            and ([.hooks.SessionStart[].hooks[]] | length > 0 and all(.command == "~/.claude/hooks/agent-memory-sync.sh start"))
-            and ([.hooks.Stop[].hooks[]] | length > 0 and all(.command == "~/.claude/hooks/agent-memory-sync.sh push"))
-            and (.permissions.allow | index("Edit(~/.agent-memory/memory/**)") and index("Edit(~/.agent-memory/projects/**)"))' \
-       "$HOME/.claude/settings.json" >/dev/null \
-  && pass "memory sync hook installed, executable, and wired" || fail "memory sync hook missing or not wired"
-grep -q 'install.sh | bash -s -- ' "$HOME/.oh-my-zsh/custom/venkatamutyala-functions.zsh" \
-  && pass "claude install pins a version (bash -s -- VERSION)" || fail "claude install is not version-pinned"
+pass "no agents, skills, hooks or rules are installed here (they come from the GlueOps plugin)"
+out="$(zsh -ic 'claude -p hi' 2>/dev/null)"
+printf '%s' "$out" | grep -qx 'CLAUDE_ARGS: -p hi' \
+  && pass "'claude' runs the binary directly, with no wrapper function" || fail "claude is still wrapped (got: $out)"
 
 note "Pinned dependency versions (reproducible installs)"
 omz_ref="$(grep -E '^OMZ_REF=' "$REPO/index.html" | head -1 | cut -d'"' -f2)"
@@ -205,15 +149,15 @@ diff -u /tmp/zshrc.before /tmp/zshrc.after && pass "~/.zshrc unchanged on re-run
 
 note "Backup behavior (existing files preserved before overwrite)"
 ls -d "$HOME"/.dotfiles-backup-* >/dev/null 2>&1 && pass "timestamped backup directory created" || fail "no backup directory created"
-ls "$HOME"/.dotfiles-backup-*/.claude/CLAUDE.md >/dev/null 2>&1 \
-  && pass "existing ~/.claude/CLAUDE.md backed up on re-run" || fail "~/.claude/CLAUDE.md not backed up"
+ls "$HOME"/.dotfiles-backup-*/.claude/settings.json >/dev/null 2>&1 \
+  && pass "existing ~/.claude/settings.json backed up before merging" || fail "~/.claude/settings.json not backed up"
 
-note "Legacy ref fallback (older tags have claude-settings.json, no claude/MANIFEST)"
-legacy="$(mktemp -d)"; cp -a "$REPO"/. "$legacy"/
-rm -rf "$legacy/claude"; printf '{"env":{"LEGACY_MARKER":"1"}}\n' > "$legacy/claude-settings.json"
-REPO_RAW="file://$legacy" zsh "$REPO/index.html" >/dev/null 2>&1 \
-  && pass "installer succeeds against a ref without claude/" || fail "installer failed on legacy ref"
-grep -q LEGACY_MARKER "$HOME/.claude/settings.json" \
-  && pass "legacy claude-settings.json installed to ~/.claude/settings.json" || fail "legacy settings not installed"
+note "A ref without claude-settings.json leaves settings alone"
+bare="$(mktemp -d)"; cp -a "$REPO"/. "$bare"/; rm -f "$bare/claude-settings.json"
+cp "$HOME/.claude/settings.json" /tmp/settings.before
+REPO_RAW="file://$bare" zsh "$REPO/index.html" >/dev/null 2>&1 \
+  && pass "installer succeeds against a ref without claude-settings.json" || fail "installer failed without claude-settings.json"
+cmp -s /tmp/settings.before "$HOME/.claude/settings.json" \
+  && pass "~/.claude/settings.json untouched" || fail "settings.json changed without a claude-settings.json to merge"
 
 note "ALL CHECKS PASSED"

@@ -40,50 +40,6 @@ if [[ -n ${CLAUDE_CODE_OAUTH_TOKEN:-} ]] && command -v jq >/dev/null 2>&1; then
   fi
 fi
 
-# claude wrapper:
-#   * Auto-installs Claude Code on first use if it isn't on PATH yet.
-#   * `claude --yolo` -> `claude --allow-dangerously-skip-permissions`, which
-#     *enables* the skip-permissions option for the session (you can turn it on)
-#     rather than auto-bypassing everything like --dangerously-skip-permissions.
-#   * Without --yolo, loads ~/.claude/guardrails.json (deny/ask rules for secrets).
-# `command claude` / `whence -p` target the real binary, not this function.
-claude() {
-  if ! whence -p claude >/dev/null 2>&1; then
-    # Pinned to the version that was latest as of 2026-10-24; override with
-    # CLAUDE_VERSION=latest (or a specific x.y.z) to bump.
-    print -r -- ">> Claude Code isn't installed -- installing ${CLAUDE_VERSION:-2.1.310}..."
-    if ! curl -fsSL https://claude.ai/install.sh | bash -s -- "${CLAUDE_VERSION:-2.1.310}"; then
-      print -ru2 -- ">> Claude Code install failed. See https://docs.claude.com/claude-code"
-      return 1
-    fi
-    [[ ":$PATH:" == *":$HOME/.local/bin:"* ]] || export PATH="$HOME/.local/bin:$PATH"
-    rehash
-    if ! whence -p claude >/dev/null 2>&1; then
-      print -ru2 -- ">> Installed, but 'claude' isn't on PATH yet. Open a new shell and retry."
-      return 1
-    fi
-  fi
-
-  # Translate the --yolo alias into the real bypass-permissions flag.
-  # NB: don't name this array `argv` -- in zsh that's an alias for $@.
-  local -a cargs
-  local a yolo=""
-  for a in "$@"; do
-    if [[ "$a" == "--yolo" ]]; then
-      yolo=1; cargs+=(--allow-dangerously-skip-permissions)
-    else
-      cargs+=("$a")
-    fi
-  done
-
-  # Deny/ask rules apply in every mode, so load them only outside --yolo.
-  if [[ -z "$yolo" && -f ~/.claude/guardrails.json ]]; then
-    cargs=(--settings ~/.claude/guardrails.json "${cargs[@]}")
-  fi
-
-  command claude "${cargs[@]}"
-}
-
 
 # --- Dotfiles ----------------------------------------------------------------
 # Re-runs the installer (safe/idempotent -- backs up anything it'd overwrite).
